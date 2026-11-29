@@ -4,6 +4,7 @@
 #define APP_ID "io.github.raivitor.BestLinuxEditor"
 #define APP_TITLE "Best Linux Editor"
 #define DRAFT_TITLE_LENGTH 30
+#define SAVED_TITLE_MAX_WIDTH 480
 #define FILE_INFO G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ETAG_VALUE "," \
                   G_FILE_ATTRIBUTE_ID_FILE "," G_FILE_ATTRIBUTE_TIME_CHANGED "," \
                   G_FILE_ATTRIBUTE_TIME_CHANGED_NSEC
@@ -229,6 +230,17 @@ static void update_tab_title(Tab *tab)
     g_autofree char *name = tab->file ? g_file_get_basename(tab->file) : NULL;
     g_autofree char *title = name ? g_filename_display_name(name) : draft_title(tab);
     gtk_label_set_text(tab->label, title);
+    if (tab->file) {
+        // GtkNotebook allocates each tab at its minimum width.
+        GtkWidget *label = GTK_WIDGET(tab->label);
+        gtk_widget_set_size_request(label, -1, -1);
+        int width;
+        gtk_widget_measure(label, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &width, NULL, NULL);
+        gboolean ellipsize = width > SAVED_TITLE_MAX_WIDTH;
+        gtk_label_set_ellipsize(tab->label, ellipsize ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
+        if (ellipsize)
+            gtk_widget_set_size_request(label, SAVED_TITLE_MAX_WIDTH, -1);
+    }
     g_autofree char *path = tab->file ? g_file_get_parse_name(tab->file) : NULL;
     gtk_widget_set_tooltip_text(GTK_WIDGET(tab->label), path ? path : title);
     gtk_widget_set_visible(tab->dirty_indicator, tab_has_unsaved_text(tab));
@@ -393,7 +405,6 @@ static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean selec
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     tab->label = GTK_LABEL(gtk_label_new(NULL));
     gtk_label_set_single_line_mode(tab->label, TRUE);
-    gtk_label_set_ellipsize(tab->label, PANGO_ELLIPSIZE_END);
     gtk_box_append(GTK_BOX(header), GTK_WIDGET(tab->label));
     tab->dirty_indicator = gtk_label_new("•");
     gtk_accessible_update_property(GTK_ACCESSIBLE(tab->dirty_indicator),
@@ -406,8 +417,6 @@ static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean selec
     gtk_accessible_update_property(GTK_ACCESSIBLE(close), GTK_ACCESSIBLE_PROPERTY_LABEL,
                                    "Fechar aba", -1);
     gtk_box_append(GTK_BOX(header), close);
-    update_tab_title(tab);
-
     g_signal_connect(close, "clicked", G_CALLBACK(tab_close_clicked), tab);
     g_signal_connect(tab->buffer, "changed", G_CALLBACK(text_changed), tab);
     g_signal_connect(tab->buffer, "modified-changed", G_CALLBACK(modified_changed), tab);
@@ -422,6 +431,7 @@ static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean selec
         gtk_notebook_set_current_page(editor->notebook, position);
         gtk_widget_grab_focus(GTK_WIDGET(tab->view));
     }
+    update_tab_title(tab);
     queue_write(editor);
     return tab;
 }

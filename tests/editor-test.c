@@ -32,14 +32,44 @@ static void check_draft_title(void)
     }
 }
 
+static void dispatch_events(void)
+{
+    // Let the display deliver input and GTK lay out any tabs that changed.
+    gint64 deadline = g_get_monotonic_time() + 100 * G_TIME_SPAN_MILLISECOND;
+    do {
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_usleep(1000);
+    } while (g_get_monotonic_time() < deadline);
+}
+
 static void check_saved_title(void)
 {
     gtk_init();
     g_autoptr(GtkWidget) notebook = g_object_ref_sink(gtk_notebook_new());
     Editor editor = { .notebook = GTK_NOTEBOOK(notebook) };
+    gtk_notebook_set_scrollable(editor.notebook, TRUE);
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    gtk_window_set_default_size(window, 580, 560);
+    gtk_window_set_child(window, notebook);
     SessionTab initial = { .text = g_ref_string_new("") };
     Tab *tab = append_tab(&editor, &initial, FALSE);
     g_ref_string_release(initial.text);
+    gtk_window_present(window);
+
+    g_autofree char *first_line = g_strnfill(30, 'W');
+    gtk_text_buffer_set_text(tab->buffer, first_line, -1);
+    dispatch_events();
+    g_assert_true(gtk_widget_get_mapped(GTK_WIDGET(tab->label)));
+    g_assert_cmpstr(gtk_label_get_text(tab->label), ==, first_line);
+    g_assert_false(pango_layout_is_ellipsized(gtk_label_get_layout(tab->label)));
+
+    g_autofree char *long_line = g_strconcat(first_line, "x", NULL);
+    g_autofree char *truncated = g_strdup_printf("%.29s…", first_line);
+    gtk_text_buffer_set_text(tab->buffer, long_line, -1);
+    dispatch_events();
+    g_assert_cmpstr(gtk_label_get_text(tab->label), ==, truncated);
+    g_assert_false(pango_layout_is_ellipsized(gtk_label_get_layout(tab->label)));
 
     gtk_text_buffer_set_text(tab->buffer, "Título do rascunho\nOutra linha", -1);
     g_assert_cmpstr(gtk_label_get_text(tab->label), ==, "Título do rascunho");
@@ -51,13 +81,25 @@ static void check_saved_title(void)
     const char *name = "arquivo com nome completo acima de trinta caracteres.txt";
     g_autoptr(GFile) file = g_file_new_build_filename(directory, name, NULL);
     save_file(tab, file);
+    dispatch_events();
     g_assert_cmpstr(gtk_label_get_text(tab->label), ==, name);
+    g_assert_false(pango_layout_is_ellipsized(gtk_label_get_layout(tab->label)));
     g_assert_false(gtk_widget_get_visible(tab->dirty_indicator));
+
+    g_autofree char *very_long_name = g_strnfill(180, 'W');
+    g_autoptr(GFile) very_long_file = g_file_new_build_filename(directory, very_long_name, NULL);
+    save_file(tab, very_long_file);
+    dispatch_events();
+    g_assert_cmpstr(gtk_label_get_text(tab->label), ==, very_long_name);
+    g_assert_true(pango_layout_is_ellipsized(gtk_label_get_layout(tab->label)));
+    g_assert_cmpint(gtk_widget_get_width(GTK_WIDGET(window)), ==, 580);
 
     const char *new_name = "nome\ncom quebra.txt";
     g_autoptr(GFile) renamed = g_file_new_build_filename(directory, new_name, NULL);
     save_file(tab, renamed);
+    dispatch_events();
     g_assert_cmpstr(gtk_label_get_text(tab->label), ==, new_name);
+    g_assert_false(pango_layout_is_ellipsized(gtk_label_get_layout(tab->label)));
     g_assert_cmpint(pango_layout_get_line_count(gtk_label_get_layout(tab->label)), ==, 1);
     g_autofree char *path = g_file_get_parse_name(renamed);
     g_assert_cmpstr(gtk_widget_get_tooltip_text(GTK_WIDGET(tab->label)), ==, path);
@@ -73,19 +115,10 @@ static void check_saved_title(void)
     session_snapshot_free(snapshot);
 
     g_assert_true(g_file_delete(file, NULL, &error));
+    g_assert_true(g_file_delete(very_long_file, NULL, &error));
     g_assert_true(g_file_delete(renamed, NULL, &error));
     g_assert_cmpint(g_rmdir(directory), ==, 0);
-}
-
-static void dispatch_events(void)
-{
-    // Let the display deliver input and GTK lay out any tabs that changed.
-    gint64 deadline = g_get_monotonic_time() + 100 * G_TIME_SPAN_MILLISECOND;
-    do {
-        while (g_main_context_iteration(NULL, FALSE))
-            ;
-        g_usleep(1000);
-    } while (g_get_monotonic_time() < deadline);
+    gtk_window_destroy(window);
 }
 
 static void pointer_action(GtkWidget *widget, int x, int y, const char *action)
