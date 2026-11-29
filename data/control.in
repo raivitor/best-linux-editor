@@ -1,0 +1,10 @@
+Package: best-linux-editor
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Best Linux Editor
+Section: editors
+Priority: optional
+Depends: libc6 (>= 2.34), libgtk-4-1 (>= 4.14), libglib2.0-0t64 (>= 2.80), libsqlite3-0
+Description: Lightweight GTK text editor with automatic session restore
+ Edit plain text and keep open tabs, unsaved changes and cursor positions
+ across application and desktop restarts.

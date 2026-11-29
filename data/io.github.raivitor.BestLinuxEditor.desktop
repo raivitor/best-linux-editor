@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Best Linux Editor
+Comment=Edit plain text and restore open tabs
+Comment[pt_BR]=Edite texto simples e restaure as abas abertas
+Exec=best-linux-editor %F
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;
+StartupNotify=true
