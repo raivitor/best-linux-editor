@@ -3,6 +3,7 @@
 
 #define APP_ID "io.github.raivitor.BestLinuxEditor"
 #define APP_TITLE "Best Linux Editor"
+#define DRAFT_TITLE_LENGTH 30
 #define FILE_INFO G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ETAG_VALUE "," \
                   G_FILE_ATTRIBUTE_ID_FILE "," G_FILE_ATTRIBUTE_TIME_CHANGED "," \
                   G_FILE_ATTRIBUTE_TIME_CHANGED_NSEC
@@ -34,6 +35,7 @@ typedef struct {
     GtkTextView *view;
     GtkTextBuffer *buffer;
     GtkLabel *label;
+    GtkWidget *dirty_indicator;
     GFile *file;
     char *etag;
     GRefString *text;
@@ -198,15 +200,38 @@ static gboolean tab_has_unsaved_text(Tab *tab)
     return gtk_text_buffer_get_char_count(tab->buffer) != 0;
 }
 
+static gboolean draft_line_ends_at(const GtkTextIter *iter)
+{
+    // U+2028 starts a display line without ending the buffer paragraph.
+    return gtk_text_iter_ends_line(iter) || gtk_text_iter_get_char(iter) == 0x2028;
+}
+
+static char *draft_title(Tab *tab)
+{
+    GtkTextIter start;
+    gtk_text_buffer_get_start_iter(tab->buffer, &start);
+    if (draft_line_ends_at(&start))
+        return g_strdup_printf("Sem título %u", tab->untitled);
+
+    GtkTextIter end = start;
+    for (int i = 0; i < DRAFT_TITLE_LENGTH && !draft_line_ends_at(&end); i++)
+        gtk_text_iter_forward_cursor_position(&end);
+    if (draft_line_ends_at(&end))
+        return gtk_text_buffer_get_text(tab->buffer, &start, &end, TRUE);
+
+    gtk_text_iter_backward_cursor_position(&end);
+    g_autofree char *prefix = gtk_text_buffer_get_text(tab->buffer, &start, &end, TRUE);
+    return g_strconcat(prefix, "…", NULL);
+}
+
 static void update_tab_title(Tab *tab)
 {
-    g_autofree char *name = tab->file
-        ? g_file_get_basename(tab->file) : g_strdup_printf("Sem título %u", tab->untitled);
-    g_autofree char *utf8 = g_filename_display_name(name);
-    g_autofree char *title = g_strdup_printf("%s%s", utf8, tab_has_unsaved_text(tab) ? " •" : "");
+    g_autofree char *name = tab->file ? g_file_get_basename(tab->file) : NULL;
+    g_autofree char *title = name ? g_filename_display_name(name) : draft_title(tab);
     gtk_label_set_text(tab->label, title);
-    g_autofree char *tooltip = tab->file ? g_file_get_parse_name(tab->file) : g_strdup(utf8);
-    gtk_widget_set_tooltip_text(GTK_WIDGET(tab->label), tooltip);
+    g_autofree char *path = tab->file ? g_file_get_parse_name(tab->file) : NULL;
+    gtk_widget_set_tooltip_text(GTK_WIDGET(tab->label), path ? path : title);
+    gtk_widget_set_visible(tab->dirty_indicator, tab_has_unsaved_text(tab));
 }
 
 static void text_changed(GtkTextBuffer *buffer, gpointer data)
@@ -221,7 +246,8 @@ static void text_changed(GtkTextBuffer *buffer, gpointer data)
 static void modified_changed(GtkTextBuffer *buffer, gpointer data)
 {
     Tab *tab = data;
-    update_tab_title(tab);
+    if (tab->file)
+        gtk_widget_set_visible(tab->dirty_indicator, gtk_text_buffer_get_modified(buffer));
     queue_write(tab->editor);
 }
 
@@ -366,9 +392,13 @@ static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean selec
 
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     tab->label = GTK_LABEL(gtk_label_new(NULL));
+    gtk_label_set_single_line_mode(tab->label, TRUE);
     gtk_label_set_ellipsize(tab->label, PANGO_ELLIPSIZE_END);
-    gtk_label_set_max_width_chars(tab->label, 24);
     gtk_box_append(GTK_BOX(header), GTK_WIDGET(tab->label));
+    tab->dirty_indicator = gtk_label_new("•");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(tab->dirty_indicator),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL, "Alterações não salvas", -1);
+    gtk_box_append(GTK_BOX(header), tab->dirty_indicator);
     GtkWidget *close = gtk_button_new_from_icon_name("window-close-symbolic");
     gtk_widget_add_css_class(close, "flat");
     gtk_widget_set_focusable(close, FALSE);
@@ -401,6 +431,42 @@ static void add_blank(Editor *editor)
     SessionTab initial = { .text = g_ref_string_new("") };
     append_tab(editor, &initial, TRUE);
     g_ref_string_release(initial.text);
+}
+
+static gboolean on_empty_tab_bar(Editor *editor, double x, double y)
+{
+    GtkWidget *notebook = GTK_WIDGET(editor->notebook);
+    GtkWidget *target = gtk_widget_pick(notebook, x, y, GTK_PICK_INSENSITIVE);
+    if (!target)
+        return FALSE;
+
+    // The notebook's header and tab list receive hits on their blank background.
+    GtkWidget *header = target;
+    if (gtk_accessible_get_accessible_role(GTK_ACCESSIBLE(target)) == GTK_ACCESSIBLE_ROLE_TAB_LIST)
+        header = gtk_widget_get_parent(target);
+    return header && gtk_widget_get_parent(header) == notebook &&
+        g_str_equal(gtk_widget_get_css_name(header), "header");
+}
+
+static void tab_bar_dragged(GtkGestureDrag *gesture, double dx, double dy, gpointer data)
+{
+    GtkWidget *notebook = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    if (gtk_drag_check_threshold(notebook, 0, 0, dx, dy))
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
+}
+
+static void tab_bar_released(GtkGestureDrag *gesture, double dx, double dy, gpointer data)
+{
+    Editor *editor = data;
+    GdkEvent *event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(gesture));
+    if (!event || (!GDK_IS_EVENT_TYPE(event, GDK_BUTTON_RELEASE) &&
+                   !GDK_IS_EVENT_TYPE(event, GDK_TOUCH_END)))
+        return;
+
+    double x, y;
+    if (gtk_gesture_drag_get_start_point(gesture, &x, &y) &&
+        on_empty_tab_bar(editor, x, y) && on_empty_tab_bar(editor, x + dx, y + dy))
+        add_blank(editor);
 }
 
 static void remove_tab(Tab *tab)
@@ -774,6 +840,12 @@ static void build_window(Editor *editor)
     gtk_notebook_set_scrollable(editor->notebook, TRUE);
     gtk_notebook_set_show_border(editor->notebook, FALSE);
     gtk_widget_set_vexpand(GTK_WIDGET(editor->notebook), TRUE);
+    GtkGesture *tab_bar_gesture = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(tab_bar_gesture), GDK_BUTTON_PRIMARY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(tab_bar_gesture), GTK_PHASE_CAPTURE);
+    g_signal_connect(tab_bar_gesture, "drag-update", G_CALLBACK(tab_bar_dragged), NULL);
+    g_signal_connect(tab_bar_gesture, "drag-end", G_CALLBACK(tab_bar_released), editor);
+    gtk_widget_add_controller(GTK_WIDGET(editor->notebook), GTK_EVENT_CONTROLLER(tab_bar_gesture));
     g_signal_connect_after(editor->notebook, "switch-page", G_CALLBACK(switched_page), editor);
     g_signal_connect(editor->notebook, "page-reordered", G_CALLBACK(reordered_page), editor);
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(editor->notebook));
