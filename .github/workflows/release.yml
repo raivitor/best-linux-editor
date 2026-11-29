@@ -1,0 +1,79 @@
+name: Release Debian
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-debian-main
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Calculate pending versions
+        id: plan
+        shell: bash
+        run: |
+          base_version=$(make -s print-version)
+          python3 .github/scripts/release-plan.py "$base_version" > "$RUNNER_TEMP/release-plan"
+          if [[ -s "$RUNNER_TEMP/release-plan" ]]; then
+            cat "$RUNNER_TEMP/release-plan"
+            echo 'pending=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install build dependencies
+        if: steps.plan.outputs.pending == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libsqlite3-dev desktop-file-utils dpkg-dev
+
+      - name: Build, test and publish each release
+        if: steps.plan.outputs.pending == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        run: |
+          # Expose the release token only to the GitHub CLI.
+          export -n GH_TOKEN
+          release() {
+            GH_TOKEN="$GH_TOKEN" gh release "$@"
+          }
+
+          arch=$(dpkg --print-architecture)
+          while read -r -u 3 commit version; do
+            tag="v$version"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              echo "Tag $tag already exists outside the release history." >&2
+              exit 1
+            fi
+
+            source_dir=$(mktemp -d "$RUNNER_TEMP/release-$version.XXXXXX")
+            git archive "$commit" | tar -x -C "$source_dir"
+            make -C "$source_dir" VERSION="$version" ARCH="$arch" check check-package
+            package="$source_dir/dist/best-linux-editor_${version}_${arch}.deb"
+            test "$(dpkg-deb --field "$package" Version)" = "$version"
+
+            if draft_target=$(release view "$tag" --json isDraft,targetCommitish \
+                --jq 'select(.isDraft) | .targetCommitish' 2>/dev/null); then
+              if [[ "$draft_target" != "$commit" ]]; then
+                echo "Release $tag already exists and cannot be resumed for $commit." >&2
+                exit 1
+              fi
+              release upload "$tag" "$package" --clobber
+              release edit "$tag" --draft=false --latest
+            else
+              release create "$tag" "$package" --target "$commit" --generate-notes --latest
+            fi
+          done 3< "$RUNNER_TEMP/release-plan"

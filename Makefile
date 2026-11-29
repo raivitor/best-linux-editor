@@ -17,9 +17,12 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS))
 
-.PHONY: all check check-ui check-package install package
+.PHONY: all check check-ui check-package install package print-version
 
 all: $(BINARY)
+
+print-version:
+	@printf '%s\n' "$(VERSION)"
 
 $(BINARY): src/editor.c src/session.c src/session.h Makefile
 	mkdir -p $(BUILD)
