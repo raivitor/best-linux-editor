@@ -143,6 +143,46 @@ static void click_center(GtkWidget *widget)
                    gtk_widget_get_height(widget) / 2, "click 1");
 }
 
+static void check_text_pointer(void)
+{
+    gtk_init();
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    Editor editor = { .notebook = GTK_NOTEBOOK(gtk_notebook_new()) };
+    gtk_window_set_default_size(window, 580, 560);
+    gtk_window_set_child(window, GTK_WIDGET(editor.notebook));
+    add_blank(&editor);
+    Tab *tab = active_tab(&editor);
+    GtkWidget *view = GTK_WIDGET(tab->view);
+    gtk_window_present(window);
+    dispatch_events();
+
+    g_assert_true(gtk_widget_get_mapped(view));
+    GdkCursor *cursor = gtk_widget_get_cursor(view);
+    g_assert_nonnull(cursor);
+    g_assert_nonnull(gdk_cursor_get_texture(cursor));
+
+    pointer_action(view, 12, 16, "click 1 type teste");
+    g_assert_cmpstr(tab_text(tab), ==, "teste");
+    g_assert_cmpstr(gdk_cursor_get_name(gtk_widget_get_cursor(view)), ==, "none");
+    pointer_action(view, 14, 16, "");
+    g_assert_true(gtk_widget_get_cursor(view) == cursor);
+
+    pointer_action(view, 12, 16, "mousedown 1");
+    pointer_action(view, 100, 16, "mouseup 1");
+    g_assert_true(gtk_text_buffer_get_has_selection(tab->buffer));
+
+    add_blank(&editor);
+    dispatch_events();
+    GtkWidget *other_view = GTK_WIDGET(active_tab(&editor)->view);
+    g_assert_false(gtk_widget_get_mapped(view));
+    g_assert_nonnull(gdk_cursor_get_texture(gtk_widget_get_cursor(other_view)));
+    click_center(GTK_WIDGET(tab->label));
+    g_assert_true(gtk_widget_get_mapped(view));
+    g_assert_true(gtk_widget_get_cursor(view) == cursor);
+
+    gtk_window_destroy(window);
+}
+
 static void check_tab_bar(void)
 {
     g_autoptr(GtkApplication) app = gtk_application_new(APP_ID, G_APPLICATION_NON_UNIQUE);
@@ -218,6 +258,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/editor/draft-title", check_draft_title);
     g_test_add_func("/editor/ui/saved-title", check_saved_title);
+    g_test_add_func("/editor/ui/text-pointer", check_text_pointer);
     g_test_add_func("/editor/ui/tab-bar", check_tab_bar);
     return g_test_run();
 }

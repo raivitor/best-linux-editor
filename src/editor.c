@@ -364,6 +364,45 @@ static void tab_free(gpointer data)
     g_free(tab);
 }
 
+static GdkCursor *new_text_pointer(void)
+{
+    // The lower half mirrors the upper half, with the last row forming the stem.
+    static const char mask[][12] = {
+        "###########",
+        "#+++++++++#",
+        "####+++####",
+        "   #+++#   ",
+        "    #+#    ",
+    };
+    enum { width = sizeof mask[0] - 1, height = 21, stride = width * 4,
+           stem = G_N_ELEMENTS(mask) - 1 };
+    guint8 pixels[height * stride];
+
+    for (int y = 0; y < height; y++) {
+        int distance_from_end = MIN(y, height - 1 - y);
+        const char *row = mask[MIN(distance_from_end, stem)];
+        for (int x = 0; x < width; x++) {
+            guint8 *pixel = pixels + y * stride + x * 4;
+            pixel[0] = pixel[1] = pixel[2] = row[x] == '+' ? 255 : 0;
+            pixel[3] = row[x] == ' ' ? 0 : 255;
+        }
+    }
+
+    g_autoptr(GBytes) bytes = g_bytes_new(pixels, sizeof pixels);
+    g_autoptr(GdkTexture) texture = gdk_memory_texture_new(width, height,
+        GDK_MEMORY_R8G8B8A8, bytes, stride);
+    g_autoptr(GdkCursor) fallback = gdk_cursor_new_from_name("default", NULL);
+    return gdk_cursor_new_from_texture(texture, width / 2, height / 2, fallback);
+}
+
+static void text_pointer_changed(GtkWidget *view, GParamSpec *property, gpointer data)
+{
+    GdkCursor *cursor = gtk_widget_get_cursor(view);
+    // GTK restores "text" on map and mouse motion, and uses "none" while typing.
+    if (cursor && g_strcmp0(gdk_cursor_get_name(cursor), "text") == 0)
+        gtk_widget_set_cursor(view, GDK_CURSOR(data));
+}
+
 static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean select)
 {
     Tab *tab = g_new0(Tab, 1);
@@ -383,6 +422,10 @@ static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean selec
     gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(tab->page), FALSE);
 
     tab->view = GTK_TEXT_VIEW(gtk_text_view_new());
+    GtkWidget *view = GTK_WIDGET(tab->view);
+    GdkCursor *pointer = new_text_pointer();
+    g_object_set_data_full(G_OBJECT(view), "text-pointer", pointer, g_object_unref);
+    g_signal_connect(view, "notify::cursor", G_CALLBACK(text_pointer_changed), pointer);
     tab->buffer = gtk_text_view_get_buffer(tab->view);
     gtk_text_view_set_monospace(tab->view, TRUE);
     gtk_text_view_set_wrap_mode(tab->view, GTK_WRAP_WORD_CHAR);
@@ -390,7 +433,7 @@ static Tab *append_tab(Editor *editor, const SessionTab *initial, gboolean selec
     gtk_text_view_set_right_margin(tab->view, 12);
     gtk_text_view_set_top_margin(tab->view, 10);
     gtk_text_view_set_bottom_margin(tab->view, 10);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tab->page), GTK_WIDGET(tab->view));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tab->page), view);
 
     gtk_text_buffer_set_enable_undo(tab->buffer, FALSE);
     gtk_text_buffer_set_text(tab->buffer, initial->text, -1);
